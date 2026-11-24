@@ -13,3 +13,9 @@ app/config.js
 # graphify (grafo local, não versionar)
 graphify-out/
 .graphify_*
+
+# Skills de terceiros copiadas
+.claude/
+
+# Prints da TV (scripts/tv-shot.sh)
+shots/

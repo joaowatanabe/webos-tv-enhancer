@@ -1,6 +1,6 @@
 // voiceagent — assistente de voz em QUALQUER app (Node 8 da TV, roda como root pelo fmtvd).
 // O Input Hook troca o botão de microfone (428) por um "exec" que anota uma linha em /tmp/fmtv-mic; este serviço vê
-// o arquivo mudar, grava o áudio pelo voiceinput até você soltar (2º sinal) ou ficar 1 s em silêncio, manda o áudio
+// o arquivo mudar, grava o áudio pelo voiceinput até um 2º aperto ou 1,2 s de silêncio depois da fala, manda o áudio
 // pro Gemini e executa a ação. Resposta: balão ✦ do launcher quando ele está na frente; toast do sistema dentro dos outros apps.
 'use strict';
 var fs = require('fs'), net = require('net'), https = require('https'), vm = require('vm'), cp = require('child_process');
@@ -9,9 +9,14 @@ var APP = 'org.webos.freemytv';
 var DIR = '/media/developer/apps/usr/palm/applications/' + APP;
 var SOCK = '/tmp/voiceinput_remote1.soc';
 var MIC_FILE = '/tmp/fmtv-mic';
-var SILENCE_MS = 1000, LOUD_RMS = 700; // fim da fala: 1 s abaixo desse volume (s16le)
+// Fim da fala: o Input Hook só avisa o APERTO (não o soltar), então a gravação acaba por silêncio. O silêncio só conta
+// depois que a fala começou; o limiar de "fala" se ajusta ao ruído do começo (o microfone do controle é baixo).
+// Antes (limiar fixo 700 contando desde o aperto) cortava em ~1,3 s e o Gemini chutava em cima de um fragmento.
+var SILENCE_MS = 1200, GRACE_MS = 5000, MIN_RMS = 250, MAX_THR = 800, NOISE_MS = 500;
+function speechThr(r) { return Math.max(MIN_RMS, Math.min(r.noise * 3, MAX_THR)); } // teto: se já falou no começo, o "ruído" sai alto
 var LS_NAME = 'com.webos.lunasend-fmtvvoice'; // start e stop do voiceinput precisam do mesmo nome de chamador
-var MAX_MS = 10000, MIN_BYTES = 16000; // até 12 s de fala; menos de 0,5 s é toque acidental
+var MAX_MS = 12000, MIN_BYTES = 16000; // até 12 s de fala; menos de 0,5 s é toque acidental
+var LAST_WAV = '/tmp/fmtv-last.wav'; // último áudio, pra conferir quando a voz entender errado
 var LOG = '/tmp/fmtvd.log';
 
 function log(m) {
@@ -65,21 +70,37 @@ function feedback(evento, texto) {
 }
 
 // --- Apps e playlists que a IA pode escolher ---
-var APPS = [], MY_PLAYLISTS = [], LIKED = 'Músicas curtidas';
+var APPS = [], MY_PLAYLISTS = [], LIKED = 'Músicas curtidas', appsRetry = null;
+// Chamado no boot, a cada pedido de voz e a cada 6 h. No boot o applicationManager às vezes ainda não responde:
+// sem launch points, tenta de novo em 30 s (antes o Twitch ficava "indisponível" até o recarregamento de 6 h).
 function loadApps() {
     var list = (CFG.dock || []).map(function(a) { return { name: a.name, id: a.id }; })
         .concat((CFG.inputs || []).map(function(i) { return { name: i.cap, id: i.app }; }));
     luna('luna://com.webos.applicationManager/listLaunchPoints', {}, function(j) {
         var seen = {};
         list.forEach(function(a) { seen[a.id] = true; });
-        ((j && j.launchPoints) || []).forEach(function(lp) {
+        (CFG.hiddenApps || []).forEach(function(id) { seen[id] = true; }); // ocultos no launcher: a voz também ignora
+        var lps = (j && j.launchPoints) || [];
+        if (!lps.length) {
+            if (!appsRetry) appsRetry = setTimeout(function() { appsRetry = null; loadApps(); }, 30000);
+            return;
+        }
+        lps.forEach(function(lp) {
             var id = lp.id || lp.appId;
             if (id && !seen[id] && lp.title) { seen[id] = true; list.push({ name: lp.title, id: id }); }
         });
         APPS = list;
     });
-    APPS = list;
+    if (!APPS.length) APPS = list;
 }
+// Fundos (mesmo catálogo do seletor do launcher: aerials.js).
+var FUNDOS = [{ key: 'tudo', name: 'Aleatório' }];
+(function() {
+    var sb = {};
+    try { vm.runInNewContext(fs.readFileSync(DIR + '/aerials.js', 'utf8') + '\nthis.C = AERIAL_CATS;', sb); } catch (e) {}
+    (sb.C || []).forEach(function(c) { FUNDOS.push({ key: c.key, name: c.name }); });
+    FUNDOS.push({ key: 'preto', name: 'Preto (OLED)' });
+})();
 function spotifyToken(cb) {
     if (!CFG.spotifyClientId || !CFG.spotifyClientSecret) return cb(null);
     var body = CFG.spotifyRefreshToken ? 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(CFG.spotifyRefreshToken) : 'grant_type=client_credentials';
@@ -127,7 +148,8 @@ function systemPrompt() {
         'O pedido vem em áudio (português do Brasil, pode ter nomes em inglês). Se for pra controlar a TV, chame uma função; ' +
         'nas funções escreva a busca corrigida e enxuta. Pedidos de música sem app citado vão pro Spotify; vídeo vai pro YouTube. ' +
         (MY_PLAYLISTS.length ? 'Quando ele falar de playlist "minha", "do meu perfil" ou citar o nome de uma dele, use minha_playlist. ' : '') +
-        'Se for pergunta ou conversa, responda em português do Brasil em no máximo 2 frases curtas (até 200 caracteres), sem markdown e sem emoji.' +
+        'Se for pergunta ou conversa, responda em português do Brasil em no máximo 2 frases curtas (até 200 caracteres), sem markdown e sem emoji. Você não tem acesso à agenda, e-mail nem dados pessoais de ninguém: se perguntarem, diga isso e não invente compromissos. ' +
+        'Se o áudio estiver cortado, baixo demais ou sem um pedido claro, não chute (nem pelas dicas abaixo): diga em uma frase que não entendeu e peça pra repetir.' +
         (CFG.voiceHints ? '\nSobre o usuário: ' + CFG.voiceHints : '');
 }
 function tools() {
@@ -142,7 +164,9 @@ function tools() {
             parameters: { type: 'OBJECT', properties: { acao: { type: 'STRING', enum: ['aumentar', 'diminuir', 'mudo', 'tirar_mudo', 'definir'] },
                 nivel: { type: 'INTEGER', description: '0 a 100; em aumentar/diminuir é quantos passos (padrão 3)' } }, required: ['acao'] } },
         { name: 'desligar_tela', description: 'Apaga a tela da TV; o som continua.' },
-        { name: 'voltar_inicio', description: 'Volta pra tela inicial (launcher).' }
+        { name: 'voltar_inicio', description: 'Volta pra tela inicial (launcher).' },
+        { name: 'plano_de_fundo', description: 'Troca o vídeo de fundo da tela inicial por um tema (abre a tela inicial pra mostrar).',
+            parameters: { type: 'OBJECT', properties: { tema: { type: 'STRING', enum: FUNDOS.map(function(f) { return f.name; }) } }, required: ['tema'] } }
     ];
     if (MY_PLAYLISTS.length) decl.push({ name: 'minha_playlist', description: 'Toca uma playlist do próprio usuário ou as músicas curtidas dele.',
         parameters: { type: 'OBJECT', properties: { nome: { type: 'STRING', enum: [LIKED].concat(MY_PLAYLISTS.map(function(p) { return p.name; })) } }, required: ['nome'] } });
@@ -160,7 +184,8 @@ function gemini(model, wavB64, thinking, ms, cb) {
         { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }, body, ms, function(err, out) {
             var j = null;
             try { j = JSON.parse(out); } catch (e) {}
-            cb(err || !j || !j.candidates ? (err || new Error((j && j.error && j.error.message) || 'sem resposta')) : null, j);
+            var why = j && (j.error && j.error.message || j.promptFeedback && JSON.stringify(j.promptFeedback)) || String(out || '').slice(0, 160);
+            cb(err || !j || !j.candidates ? (err || new Error(why || 'sem resposta')) : null, j);
         });
 }
 function understand(wav) {
@@ -236,6 +261,10 @@ function runTool(name, a) {
         setTimeout(function() { luna('luna://com.webos.service.tvpower/power/turnOffScreen', {}); }, 1500);
     } else if (name === 'voltar_inicio') {
         launchApp(APP);
+    } else if (name === 'plano_de_fundo') {
+        var f = FUNDOS.filter(function(x) { return norm(x.name) === norm(a.tema || ''); })[0];
+        if (!f) return feedback('erro', 'Não achei esse fundo.');
+        launchApp(APP, { fundo: f.key }); // o launcher troca, salva e mostra o aviso
     } else feedback('erro', 'Ainda não sei fazer isso.');
 }
 
@@ -251,8 +280,9 @@ function wavHeader(n) {
 }
 function startRec() {
     if (rec) return;
-    var r = rec = { chunks: [], size: 0, sock: null, ended: false, t0: Date.now(), lastLoud: Date.now() };
+    var r = rec = { chunks: [], size: 0, sock: null, ended: false, t0: Date.now(), lastLoud: 0, spoke: false, noise: 0, peak: 0, why: '' };
     feedback('ouvindo');
+    loadApps(); // lista de apps fresca até o Gemini responder
     // -n 2: sai depois de "subscribed" + "voice start" e libera o nome pro stopStreaming.
     r.proc = cp.execFile('luna-send', ['-i', '-n', '2', '-w', '4000', '-m', LS_NAME, 'luna://com.webos.service.voiceinput/startStreaming',
         JSON.stringify({ keyType: 'thinQtv', subscribe: true, deviceType: 'remote' })], function(err, out) {
@@ -264,22 +294,29 @@ function startRec() {
             r.sock = net.connect(SOCK);
             r.sock.on('data', function(d) {
                 r.chunks.push(d); r.size += d.length;
-                var sum = 0, n = Math.floor(d.length / 2);
+                var sum = 0, n = Math.floor(d.length / 2), now = Date.now();
                 for (var i = 0; i < n; i++) { var v = d.readInt16LE(i * 2); sum += v * v; }
-                if (n && Math.sqrt(sum / n) > LOUD_RMS) r.lastLoud = Date.now();
-                if (Date.now() - r.t0 > 1500 && Date.now() - r.lastLoud > SILENCE_MS) stopRec();
+                if (!n) return;
+                var rms = Math.sqrt(sum / n);
+                if (rms > r.peak) r.peak = rms;
+                // Ruído de fundo = o trecho mais baixo do começo; fala = bem acima dele.
+                if (r.size <= NOISE_MS * 32) { r.noise = r.noise ? Math.min(r.noise, rms) : rms; return; }
+                if (rms > speechThr(r)) { r.spoke = true; r.lastLoud = now; }
+                if (r.spoke && now - r.lastLoud > SILENCE_MS) stopRec('silêncio');
+                else if (!r.spoke && now - r.t0 > GRACE_MS) stopRec('sem fala');
             });
             r.sock.on('error', function() {});
             return;
         }
         if (Date.now() - t0 < 3000) setTimeout(function() { wait(t0); }, 30);
     })(Date.now());
-    r.timer = setTimeout(stopRec, MAX_MS);
+    r.timer = setTimeout(function() { stopRec('limite'); }, MAX_MS);
 }
-function stopRec() {
+function stopRec(why) {
     var r = rec;
     if (!r || r.stopping) return;
     r.stopping = true;
+    r.why = why || 'botão';
     clearTimeout(r.timer);
     try { r.proc.kill(); } catch (e) {}
     luna('luna://com.webos.service.voiceinput/stopStreaming', { keyType: 'thinQtv', deviceType: 'remote' }, null, ['-m', LS_NAME]);
@@ -292,9 +329,12 @@ function finishRec(r, failed) {
     if (r.sock) r.sock.destroy();
     if (rec === r) rec = null;
     if (failed) return feedback('erro', 'Não consegui abrir o microfone. Tente de novo.');
-    if (r.size < MIN_BYTES) { log('fala curta demais (' + r.size + ' bytes), ignorada'); return feedback('erro', 'Não ouvi nada.'); }
-    log('áudio ' + (r.size / 32000).toFixed(1) + ' s');
-    understand(Buffer.concat([wavHeader(r.size)].concat(r.chunks)));
+    var info = (r.size / 32000).toFixed(1) + ' s (fim: ' + r.why + ', ruído ' + Math.round(r.noise) + ', pico ' + Math.round(r.peak) + ')';
+    var wav = Buffer.concat([wavHeader(r.size)].concat(r.chunks));
+    try { fs.writeFileSync(LAST_WAV, wav); } catch (e) {}
+    if (r.size < MIN_BYTES || (r.why === 'sem fala' && r.peak < speechThr(r))) { log('sem fala, ignorado: ' + info); return feedback('erro', 'Não ouvi nada. Aperte e fale de novo.'); }
+    log('áudio ' + info);
+    understand(wav);
 }
 
 // --- Botão de microfone: o "exec" do Input Hook anota uma linha em /tmp/fmtv-mic a cada sinal ---
@@ -312,7 +352,7 @@ function watchMic() {
         if (now - lastSignal < 250) return; // repetição da mesma tecla
         lastSignal = now;
         if (!rec) startRec();          // 1º sinal: apertou
-        else if (now - rec.t0 > 400) stopRec(); // 2º sinal: soltou (se o hook avisar o soltar)
+        else if (now - rec.t0 > 400) stopRec('botão'); // 2º aperto encerra na hora
         if (size > 4096) { try { fs.writeFileSync(MIC_FILE, ''); lastSize = 0; } catch (e) {} }
     });
 }

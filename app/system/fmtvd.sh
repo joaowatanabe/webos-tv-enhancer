@@ -4,7 +4,7 @@
 #   2. TV ligou (saiu do standby)                  -> abre o launcher
 #   3. Botão de microfone (qualquer app) -> voiceagent.js grava o áudio, o Gemini entende e a ação é executada
 #      (fallback, se o Input Hook não esconder a tecla: com o launcher na frente, repassa a transcrição da LG)
-#   O protetor de tela fica por conta da LG (o daemon não interfere).
+#   4. Protetor de tela da LG com o launcher na frente -> barrado (o launcher tem o modo ocioso e apaga a tela sozinho)
 # Arquivos de controle (o launcher cria/remove via hbchannel exec):
 #   $DIR/autostart-off        existe = itens 1 e 2 desligados
 #   /tmp/fmtv-home-bypass     existe = deixa a home da LG abrir até você trocar de app
@@ -22,6 +22,7 @@ VC=luna://com.webos.service.voiceconductor
 TAP=/media/developer/apps/usr/palm/applications/$APP/system/voicetap.js
 VOICE_WAV=/tmp/fmtv-voice.wav
 AGENT=/media/developer/apps/usr/palm/applications/$APP/system/voiceagent.js
+PIP=/media/developer/apps/usr/palm/applications/$APP/system/pip.sh
 
 if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then exit 0; fi
 echo $$ > "$PIDFILE"
@@ -48,6 +49,8 @@ watch_foreground() {
         app=$(echo "$line" | sed -n 's/.*"appId": *"\([^"]*\)".*/\1/p')
         [ -z "$app" ] && continue
         echo "$app" > "$FG"
+        # PIP: o app novo reinicia as camadas de vídeo e a saída secundária (preta) pode reaparecer por cima dele.
+        [ -f "$PIP" ] && { sleep 2; sh "$PIP" hide-if-idle >/dev/null 2>&1; } &
         if [ "$app" = "$LG_HOME" ]; then
             [ -f "$OFF" ] || [ -f "$BYPASS" ] || launch "home"
         elif [ "$app" != "$APP" ]; then
@@ -66,6 +69,18 @@ watch_power() {
             [ -f "$OFF" ] || { sleep 2; launch "ligou"; }
         fi
         prev=$st
+    done
+}
+
+watch_screensaver() {
+    luna-send -i luna://com.webos.service.tvpower/power/registerScreenSaverRequest '{"subscribe":true,"clientName":"fmtvd"}' 2>/dev/null |
+    while read -r line; do
+        ts=$(echo "$line" | sed -n 's/.*"timestamp": *\([0-9]*\).*/\1/p')
+        [ -z "$ts" ] && continue
+        if [ "$(cat "$FG" 2>/dev/null)" = "$APP" ]; then ack=false; else ack=true; fi
+        luna-send -n 1 luna://com.webos.service.tvpower/power/responseScreenSaverRequest \
+            "{\"clientName\":\"fmtvd\",\"ack\":$ack,\"timestamp\":$ts}" >/dev/null 2>&1
+        log "protetor da LG pedido: ack=$ack"
     done
 }
 
@@ -123,6 +138,7 @@ forever() { while true; do "$1"; sleep 5; done; }
 log "fmtvd iniciado (pid $$)"
 forever watch_foreground &
 forever watch_power &
+forever watch_screensaver &
 forever watch_voice &
 forever watch_agent &
 

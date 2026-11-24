@@ -1,6 +1,16 @@
 // Roda um comando como root na TV, pelo DevTools do launcher (porta 9998) + Homebrew Channel.
-// Uso: node scripts/tv-root.mjs "comando"   (TV_IP=192.168.68.103 por padrão; o launcher precisa estar aberto)
-const ip = process.env.TV_IP || '192.168.68.103';
+// Uso: node scripts/tv-root.mjs "comando"   (o launcher precisa estar aberto)
+// IP: TV_IP, ou o do device do ares (DEVICE, padrão lgc1) em ~/.webos/tv/novacom-devices.json.
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+function aresIp() {
+    try {
+        const devs = JSON.parse(readFileSync(`${homedir()}/.webos/tv/novacom-devices.json`, 'utf8'));
+        return devs.find(d => d.name === (process.env.DEVICE || 'lgc1'))?.host;
+    } catch { return undefined; }
+}
+const ip = process.env.TV_IP || aresIp();
+if (!ip) { console.error('Sem IP da TV: defina TV_IP ou cadastre o device com ares-setup-device.'); process.exit(1); }
 const cmd = process.argv[2];
 if (!cmd) { console.error('uso: node scripts/tv-root.mjs "comando"'); process.exit(1); }
 const pages = await (await fetch(`http://${ip}:9998/json/list`)).json();

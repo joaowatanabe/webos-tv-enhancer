@@ -1,0 +1,20 @@
+#!/bin/sh
+# luna-send falso para os testes do pip.sh: registra a chamada e responde pelo método.
+interactive=0
+uri=""
+for a in "$@"; do
+    case "$a" in
+    -i) interactive=1 ;;
+    luna://*) uri="$a" ;;
+    esac
+done
+echo "$*" >> "$FAKE_LOG"
+case "$uri" in
+*.utp.extinputs/open) echo '{"pipelineId":"pp1","returnValue":true}' ;;
+*.videooutput/getStatus) cat "$FAKE_DIR/vo-status.json" ;;
+*/UMI/getStatus) cat "$FAKE_DIR/umi.json" ;;
+*/getSignalState) cat "$FAKE_DIR/signal.json" 2>/dev/null || echo '{"signalState":{"videoSignalState":"good"},"returnValue":true}' ;;
+*) echo '{"returnValue":true}' ;;
+esac
+# Como o luna-send -i real: fica vivo com os mesmos argumentos na linha de comando (o pkill procura por eles).
+if [ "$interactive" = 1 ]; then i=0; while [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done; fi

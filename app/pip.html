@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=1920, height=1080">
+    <title>PIP</title>
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+    <script src="webOSTV.js"></script>
+    <script src="config.example.js"></script>
+    <script src="config.js"></script>
+    <style>
+        /* A página é transparente: onde não há controle, aparecem os vídeos das saídas MAIN e SUB0 da TV. */
+        html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: transparent; }
+        body { font-family: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #fff; }
+        video { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: transparent; }
+        #vSmall { width: 640px; height: 360px; }
+        .glass { background: rgba(20, 20, 24, .72); border-radius: 28px; box-shadow: 0 12px 40px rgba(0, 0, 0, .45); }
+        #toast { position: absolute; left: 50%; top: 64px; transform: translate(-50%, -20px); padding: 18px 32px;
+            font-size: 30px; font-weight: 500; opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none; }
+        #toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+        /* Painel (OK abre) */
+        .hide { display: none !important; }
+        #panel { position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); display: flex; gap: 10px; padding: 14px; }
+        .pi { padding: 18px 26px; border-radius: 20px; font-size: 28px; font-weight: 600; white-space: nowrap; line-height: 1.15;
+            transition: background .15s, color .15s, transform .15s; }
+        .pi small { display: block; font-size: 19px; font-weight: 500; opacity: .7; }
+        .pi.focus { background: rgba(255, 255, 255, .94); color: #111; transform: scale(1.05); }
+        #sheet { position: absolute; left: 50%; bottom: 200px; transform: translateX(-50%); width: 760px; padding: 22px; }
+        #sheet h3 { margin: 4px 10px 14px; font-size: 26px; font-weight: 600; opacity: .75; }
+        #sheetList { max-height: 560px; overflow: hidden; }
+        .row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 22px;
+            border-radius: 16px; font-size: 27px; font-weight: 500; }
+        .row .sub { font-size: 21px; opacity: .65; }
+        .row.head { font-size: 20px; font-weight: 600; opacity: .55; padding: 14px 22px 4px; text-transform: uppercase; letter-spacing: .04em; }
+        .row.focus { background: rgba(255, 255, 255, .94); color: #111; }
+        .bar { width: 260px; height: 10px; border-radius: 5px; background: rgba(255, 255, 255, .25); overflow: hidden; }
+        .bar i { display: block; height: 100%; background: #fff; }
+        .row.focus .bar { background: rgba(0, 0, 0, .15); }
+        .row.focus .bar i { background: #111; }
+        #confirm { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 34px 48px; text-align: center; font-size: 34px; font-weight: 600; }
+        #confirm small { display: block; margin-top: 12px; font-size: 22px; font-weight: 500; opacity: .7; }
+        #linkBox { position: absolute; left: 50%; top: 120px; transform: translateX(-50%); padding: 24px; width: 1100px; }
+        #linkInput { width: 100%; box-sizing: border-box; font-size: 28px; padding: 16px 20px; border-radius: 14px; border: 0; }
+    </style>
+</head>
+<body>
+    <video id="vBig"></video>
+    <video id="vSmall"></video>
+    <div id="toast" class="glass"></div>
+    <div id="panel" class="glass hide">
+        <div class="pi" data-a="swap">⇄ Inverter</div>
+        <div class="pi" data-a="big"><small>Grande</small><span id="lbBig"></span></div>
+        <div class="pi" data-a="small"><small>Canto</small><span id="lbSmall"></span></div>
+        <div class="pi" data-a="sound">Som</div>
+        <div class="pi" data-a="pos"><small>Posição</small><span id="lbPos"></span></div>
+        <div class="pi" data-a="size"><small>Tamanho</small><span id="lbSize"></span></div>
+        <div class="pi" data-a="exit">Sair</div>
+    </div>
+    <div id="sheet" class="glass hide"><h3 id="sheetTitle"></h3><div id="sheetList"></div></div>
+    <div id="confirm" class="glass hide">Sair do PIP?<small>OK sai · Voltar fica</small></div>
+    <div id="linkBox" class="glass hide"><input id="linkInput" type="url" placeholder="Link do vídeo (.m3u8 ou .mp4)"></div>
+    <script src="pip/core.js"></script>
+    <script src="pip/twitch.js"></script>
+    <script src="pip/pip.js"></script>
+</body>
+</html>

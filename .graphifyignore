@@ -1,0 +1,20 @@
+# Segredos — nunca entram no grafo nem no cache
+app/config.js
+.env
+.env.*
+!.env.example
+
+# Build / artefatos
+dist/
+*.ipk
+
+# Skills de terceiros copiadas
+.claude/
+
+# Binários de marca/ícones
+app/assets/brands/*.svg
+app/assets/brands/*.png
+app/assets/*.png
+
+# Saída do próprio graphify
+graphify-out/
